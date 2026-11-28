@@ -216,6 +216,8 @@ class ComparisonPatch(BaseModel):
     outcome: Literal["bound", "lost"] | None = None
     archived: StrictBool | None = None
     export: ExportOptions | None = None
+    order_line: str | None = Field(default=None, max_length=40)  # Change order: every quote of the line, in order
+    order: list[str] | None = Field(default=None, max_length=100)
 
 
 class BoardMove(BaseModel):
@@ -386,6 +388,15 @@ def patch_comparison(cid: str, body: ComparisonPatch):
             shelved.append(body.archived)
         if body.export is not None:
             comp["export"].update(body.export.model_dump(exclude_none=True))
+        if body.order_line is not None or body.order is not None:
+            if body.order_line is None or body.order is None:
+                raise HTTPException(422, "Send the line and its quotes in order.")
+            ids = [q["id"] for q in comp["quotes"] if storage.tab_line(q) == body.order_line]
+            # exactly the quotes on the line now, each once: a list made before a quote was added,
+            # removed, re-read into another line, or moved is refused rather than half applied
+            if len(body.order) != len(ids) or set(body.order) != set(ids):
+                raise HTTPException(409, "The quotes changed while this was open. Here is the list as it is now.")
+            comp["quote_order"][body.order_line] = list(body.order)
         if body.keep_line is not None and body.keep_key is not None and body.keep is not None:
             kept = comp["kept"].setdefault(body.keep_line, [])
             if body.keep and body.keep_key not in kept:

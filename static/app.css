@@ -362,6 +362,15 @@ body.panel-wide .panel{width:684px}
 .files.staged .file{padding:8px 13px}
 .files.staged .file .fn{align-items:center}
 .files.staged .file .r{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.qorder .qn{display:flex;align-items:center;gap:11px;min-width:0}
+.qorder .qi{flex:none;width:22px;height:22px;border-radius:50%;background:var(--surface);display:grid;place-items:center;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.qorder .qc{display:flex;flex-direction:column;gap:3px;min-width:0}
+.qorder .qc b{font-weight:600;overflow-wrap:anywhere}
+.qorder .qt{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.qorder .qf{font-size:12px;color:var(--muted);font-weight:400;overflow-wrap:anywhere}
+.qorder .pill:not(.good):not(.cur){background:var(--surface)}
+.qorder .qp{color:var(--ink);font-size:13px;font-variant-numeric:tabular-nums;margin-right:4px}
+.qorder .r .btn.sm{padding:3px 9px;min-width:32px}
 .files{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .file{background:var(--sunk);border-radius:12px;padding:11px 13px;display:flex;flex-direction:column;gap:9px}
 .file .fn{display:flex;justify-content:space-between;gap:12px;font-weight:500;align-items:baseline}

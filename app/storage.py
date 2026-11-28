@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from app.config import ROOT, settings
+from app.config import ROOT, lines_config, settings
 
 log = logging.getLogger("quote_compare")
 
@@ -154,6 +154,8 @@ def normalize(comp: dict) -> dict:
     export            what the client PDF includes (EXPORT_DEFAULTS)
     fact_choices      {line: {fact id: on}} the broker's ticks on the drafted reasons
     own_reasons       {line: [{"text", "on"}]} reasons the broker typed
+    quote_order       {line: [quote id]} the broker's order of a line's quotes (build.in_order); ids
+                      no longer on that line (removed, or moved to another line) are dropped
     The old preset reason keys ("reasons": {line: [key]}) become reasons of the broker's own.
     """
     if not isinstance(comp.get("client"), dict):
@@ -166,7 +168,8 @@ def normalize(comp: dict) -> dict:
         if not isinstance(comp.get(key), str):
             comp[key] = ""
     for key, default in (("files", []), ("quotes", []), ("edits", []), ("kept", {}), ("recommendation", {}),
-                         ("notes", ""), ("current", {}), ("fact_choices", {}), ("own_reasons", {})):
+                         ("notes", ""), ("current", {}), ("fact_choices", {}), ("own_reasons", {}),
+                         ("quote_order", {})):
         if not isinstance(comp.get(key), type(default)):
             comp[key] = default
     if comp.get("stage") not in STAGES:
@@ -179,6 +182,7 @@ def normalize(comp: dict) -> dict:
     comp["export"] = {k: export.get(k, v) if type(export.get(k, v)) is type(v) else v for k, v in EXPORT_DEFAULTS.items()}
     if comp["export"]["length"] not in ("full", "short"):
         comp["export"]["length"] = "full"
+    comp["quote_order"] = _quote_order(comp)
     old = comp.pop("reasons", None)
     if isinstance(old, dict):
         labels = settings().get("recommendation_reasons") or {}
@@ -186,6 +190,24 @@ def normalize(comp: dict) -> dict:
             if isinstance(keys, list) and line not in comp["own_reasons"]:
                 comp["own_reasons"][line] = [{"text": labels[k], "on": True} for k in keys if k in labels]
     return comp
+
+
+def tab_line(q: dict) -> str:
+    """The line a quote is shown under: its own, or "unknown" (Other) for a line the config does not list."""
+    line = q.get("line")
+    return line if isinstance(line, str) and line in lines_config()["lines"] else "unknown"
+
+
+def _quote_order(comp: dict) -> dict[str, list[str]]:
+    """The saved quote order, keeping only ids of quotes that are still on that line, each once."""
+    on_line = {q["id"]: tab_line(q) for q in comp["quotes"] if isinstance(q, dict) and isinstance(q.get("id"), str)}
+    order = {}
+    for line, ids in comp["quote_order"].items():
+        if isinstance(ids, list):
+            kept = list(dict.fromkeys(i for i in ids if isinstance(i, str) and on_line.get(i) == line))
+            if kept:
+                order[line] = kept
+    return order
 
 
 def load(cid: str) -> dict:

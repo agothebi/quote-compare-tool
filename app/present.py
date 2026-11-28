@@ -237,7 +237,7 @@ def view(comp: dict) -> dict:
     line_labels = {k: v["label"] for k, v in cfg["lines"].items()}
     quotes = apply_edits(comp["quotes"], comp.get("edits", []))
     by_id = {q["id"]: q for q in quotes}
-    built = build.build({"quotes": quotes, "kept": comp.get("kept", {})})
+    built = build.build({"quotes": quotes, "kept": comp.get("kept", {}), "quote_order": comp["quote_order"]})
     files = {f["id"]: f for f in comp["files"]}
     tabs, total_review = [], 0
     for t in built["tabs"]:

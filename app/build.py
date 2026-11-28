@@ -279,11 +279,19 @@ def build(comparison: dict) -> dict:
     umbrella_requirement(quotes)
     tabs = []
     line_order = list(cfg["lines"]) + ["unknown"]
+    order = comparison.get("quote_order") or {}
     for line in line_order:
         qs = [q for q in quotes if (q["line"] if q["line"] in cfg["lines"] else "unknown") == line]
         if qs:
-            tabs.append(build_tab(line, qs, cfg, kept.get(line, [])))
+            tabs.append(build_tab(line, in_order(qs, order.get(line) or []), cfg, kept.get(line, [])))
     return {"tabs": tabs, "build_notices": {q["id"]: q["build_notices"] for q in quotes}}
+
+
+def in_order(qs: list[dict], ids: list[str]) -> list[dict]:
+    """A line's quotes in the broker's order (Change order): the ones placed, as placed; any not
+    placed yet (added, or moved to this line, since) after them in the order they were added."""
+    pos = {qid: i for i, qid in enumerate(ids)}
+    return sorted(qs, key=lambda q: pos.get(q["id"], len(pos)))  # stable: the rest keep their order
 
 
 def build_tab(line: str, qs: list[dict], cfg: dict, kept: list[str]) -> dict:

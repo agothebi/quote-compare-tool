@@ -560,6 +560,7 @@ function modalHtml(m) {
       <p class="err" id="nc-err" hidden></p></div>
       <div class="mf"><button type="button" class="btn quiet" data-act="close">Cancel</button><button class="btn primary" type="submit">Continue</button></div></form>`;
     case 'drop': return dropHtml(m);
+    case 'order': return orderHtml(m);
     case 'progress': return progressHtml(m);
     case 'files': return filesHtml();
     case 'backups': return backupsHtml(m);
@@ -683,6 +684,78 @@ async function startRead() {
   const files = stagedFiles(m);
   if (!files.length) return;
   await startUpload(m.cid, m.name, files, m.fresh);  // refuses (and keeps the list) while another batch is being read
+}
+
+// Change order: the line's quotes in a list with up and down buttons. Nothing is saved until
+// "Save order"; the comparison and the client PDF then show the quotes in that order.
+const orderTab = m => (S.comp && S.comp.id === m.cid ? S.comp.tabs.find(t => t.line === m.line) : null);
+const orderChanged = (m = S.modal) => !!m && m.kind === 'order' && m.ids.join() !== m.orig.join();
+
+function openOrder(t) {
+  const ids = t.columns.map(c => c.quote_id);
+  openModal({ kind: 'order', cid: S.comp.id, line: t.line, ids, orig: [...ids], note: '' });
+}
+
+function orderHtml(m) {
+  const t = orderTab(m);
+  const cols = t ? m.ids.map(id => t.columns.findIndex(c => c.quote_id === id)).filter(i => i >= 0) : [];
+  const n = cols.length;
+  const count = {};
+  cols.forEach(i => { const k = t.columns[i].carrier || ''; count[k] = (count[k] || 0) + 1; });
+  const rows = cols.map((i, j) => {
+    const c = t.columns[i];
+    const name = c.carrier || 'Unknown carrier';
+    const tags = [c.quote_id === t.recommended ? '<span class="pill good">Recommended</span>' : '',
+      c.term_tag === '6-mo' ? '<span class="pill">6-month term</span>' : '',
+      c.quote_id === t.current ? '<span class="pill cur">Current policy</span>' : ''].join('');
+    const file = count[c.carrier || ''] > 1 && c.file ? `<span class="qf">${esc(c.file)}</span>` : '';
+    const sub = file || tags ? `<span class="qt">${tags}${file}</span>` : '';
+    return `<li class="file"><div class="fn"><span class="qn"><span class="qi" aria-hidden="true">${j + 1}</span><span class="qc"><b>${esc(name)}</b>${sub}</span></span>
+      <span class="r"><span class="qp">${esc(miniPrice(t.prices[i]))}</span><button type="button" class="btn sm" data-act="order-up" data-j="${j}" aria-label="Move ${esc(name)} up"${j === 0 ? ' disabled' : ''}>↑</button><button type="button" class="btn sm" data-act="order-down" data-j="${j}" aria-label="Move ${esc(name)} down"${j === n - 1 ? ' disabled' : ''}>↓</button></span></div></li>`;
+  }).join('');
+  return `<div class="mh"><div><h2 id="mt">Order of the ${esc(t ? t.label : '')} quotes</h2><div class="s">The comparison and the client PDF show the quotes in this order.</div></div>${X_BUTTON}</div>
+    <div class="mb">${m.note ? `<p class="err" id="order-note" role="alert">${esc(m.note)}</p>` : ''}<ol class="files staged qorder" aria-label="Quotes in order">${rows}</ol></div>
+    <div class="mf"><button type="button" class="btn quiet" data-act="close">Cancel</button><button type="button" class="btn primary" data-act="order-save"${orderChanged(m) ? '' : ' disabled'}>Save order</button></div>`;
+}
+
+function moveInOrder(j, by) {
+  const m = S.modal;
+  if (!m || m.kind !== 'order' || j + by < 0 || j + by >= m.ids.length) return;
+  [m.ids[j], m.ids[j + by]] = [m.ids[j + by], m.ids[j]];
+  m.note = '';
+  drawModal(false);
+  // focus stays with the quote that moved, so pressing again keeps moving it
+  const k = j + by, act = by < 0 ? 'order-up' : 'order-down', other = by < 0 ? 'order-down' : 'order-up';
+  const b = $(`#host [data-act="${act}"][data-j="${k}"]`);
+  (b && !b.disabled ? b : $(`#host [data-act="${other}"][data-j="${k}"]`)).focus();
+}
+
+// The quotes on the line changed under the open dialog (a file was read again, a quote removed):
+// show the list as it is now rather than save an order made for other quotes.
+function refreshOrder() {
+  const m = S.modal;
+  if (!m || m.kind !== 'order') return;
+  const t = orderTab(m);
+  if (!t) { closeModal(true); return; }
+  const now = t.columns.map(c => c.quote_id);
+  if ([...now].sort().join() === [...m.orig].sort().join()) return;
+  m.ids = now; m.orig = [...now];
+  m.note = 'The quotes changed while this was open. Here is the list as it is now.';
+  drawModal(true);
+}
+
+async function saveOrder() {
+  const m = S.modal;
+  if (!orderChanged(m)) return;
+  try {
+    const v = await patchComp({ order_line: m.line, order: m.ids });
+    if (S.modal === m) closeModal(true);
+    setComp(v);
+  } catch (err) {
+    if (err.status !== 409 || S.modal !== m) { fail(err); return; }
+    setComp(await api('GET', compPath(m.cid)));
+    if (S.modal === m) { m.note = err.message; drawModal(true); }
+  }
 }
 
 function batchRunning() { return !!S.batch && S.batch.files.some(b => b.status === 'uploading' || ACTIVE.has(b.status)); }
@@ -912,6 +985,7 @@ function setComp(v, opts = {}) {
     if (S.panel && opts.panel) drawPanel(false);
   } else if (S.route.name === 'proposal') refreshProposal();
   refreshProgressViews();
+  refreshOrder();
   schedulePoll();
 }
 
@@ -1001,6 +1075,9 @@ function bigPrice(p, cell) {
   return `<div class="big${cell.state === 'review' ? ' rv' : ''}"><span class="amt">${p.estimated ? '~' : ''}${esc(p.amount)}</span>${unit ? `<small>${unit}</small>` : ''}${cell.edited ? '<span class="edited">edited</span>' : ''}</div>`;
 }
 
+// "$1,842/yr", "~$96/mo": the short price in a column heading and in Change order
+const miniPrice = p => (p && p.amount ? `${p.estimated ? '~' : ''}${p.amount}${p.unit === 'year' ? '/yr' : p.unit === 'month' ? '/mo' : ''}` : '');
+
 function tableHtml(t) {
   const cols = t.columns, rec = t.recommended, cur = t.current;
   const rc = i => (cols[i].quote_id === rec ? ' isrec' : '');
@@ -1015,7 +1092,7 @@ function tableHtml(t) {
   const head = `<tr><th class="lab corner" scope="col"><span class="c1">${plural(cols.length, 'quote')}</span><span class="c2">${esc(t.label)}</span></th>${cols.map((c, i) => {
     const p = t.prices[i], on = c.quote_id === rec;
     const term = c.term_tag === '6-mo' ? '<span class="pill">6-month term</span>' : c.term_tag === 'term?' && t.line !== 'life' ? '<span class="pill check">Term unclear</span>' : '';
-    const mini = p.amount ? `${p.estimated ? '~' : ''}${p.amount}${p.unit === 'year' ? '/yr' : p.unit === 'month' ? '/mo' : ''}` : '';
+    const mini = miniPrice(p);
     return `<th class="${rc(i).trim()}" scope="col"><div class="ctop${isSel('price', i) ? ' sel' : ''}"><div class="qh1"><span class="car" title="${esc(c.carrier || 'Unknown carrier')}">${esc(c.carrier || 'Unknown carrier')}</span><button class="icon" data-act="quote" data-c="${i}" aria-label="${esc(c.carrier || 'Unknown carrier')} quote details">⋯</button></div>
       <div class="qh2"><button class="recbtn" data-act="rec" data-c="${i}" aria-pressed="${on}">${on ? 'Recommended' : 'Recommend'}</button>${term}${c.quote_id === cur ? '<span class="pill cur">Current policy</span>' : ''}<span class="mp" aria-hidden="true">${esc(mini)}</span></div></div></th>`;
   }).join('')}</tr>`;
@@ -1101,7 +1178,7 @@ function renderComp() {
     const curSel = t.columns.length > 1
       ? `<label for="cur">Compare with</label><select class="sel" id="cur"><option value="">Nothing</option>${t.columns.map(q => `<option value="${esc(q.quote_id)}" ${t.current === q.quote_id ? 'selected' : ''}>${esc(q.carrier || 'Unknown carrier')} (current policy)</option>`).join('')}</select>` : '';
     main = `<div class="lhead"><h2>${esc(t.label)}</h2>
-      <div class="ctrl"><div class="seg" role="group" aria-label="Rows"><button data-act="rows" data-v="all" aria-pressed="${S.rowMode === 'all'}">All rows</button><button data-act="rows" data-v="diff" aria-pressed="${S.rowMode === 'diff'}">Only differences</button></div>${curSel}</div></div>
+      <div class="ctrl"><div class="seg" role="group" aria-label="Rows"><button data-act="rows" data-v="all" aria-pressed="${S.rowMode === 'all'}">All rows</button><button data-act="rows" data-v="diff" aria-pressed="${S.rowMode === 'diff'}">Only differences</button></div>${curSel}${t.columns.length > 1 ? '<button type="button" class="btn sm quiet" data-act="order">Change order</button>' : ''}</div></div>
       ${tableHtml(t)}<p class="ws-foot">Click any value to see it on the quote page or change it.</p>`;
   }
   $('#app').innerHTML = topLine(c.archived_at ? 'archived' : true) + clientHead(c, 'comp') + `<div class="ws">${selectorHtml(c, line)}<div class="main">${main}</div></div>`;
@@ -1748,6 +1825,10 @@ async function onAction(el, e) {
       closePanel(true);
       renderComp();
       break;
+    case 'order': if (t) openOrder(t); break;
+    case 'order-up': moveInOrder(+el.dataset.j, -1); break;
+    case 'order-down': moveInOrder(+el.dataset.j, 1); break;
+    case 'order-save': el.disabled = true; await saveOrder(); if (document.contains(el)) el.disabled = !orderChanged(); break;
     case 'rows': S.rowMode = el.dataset.v; renderComp(); break;
     case 'toggle-other': S.showOther = !S.showOther; renderComp(); break;
     case 'keep': case 'unkeep': {
@@ -1879,8 +1960,8 @@ async function onAction(el, e) {
 }
 
 document.addEventListener('click', e => {
-  // a click beside the dialog never throws away a list of chosen files (Cancel, × and Escape still do)
-  if (e.target.matches && e.target.matches('[data-scrim]')) { if (!(S.modal && (S.modal.locked || stagedFiles().length))) closeModal(); return; }
+  // a click beside the dialog never throws away chosen files or an unsaved order (Cancel, × and Escape still do)
+  if (e.target.matches && e.target.matches('[data-scrim]')) { if (!(S.modal && (S.modal.locked || stagedFiles().length || orderChanged()))) closeModal(); return; }
   const menu = $('#menu');
   if (menu && !menu.contains(e.target) && !e.target.closest('[data-act="card-menu"]')) closeMenu();
   const el = e.target.closest('[data-act]');
