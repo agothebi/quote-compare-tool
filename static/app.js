@@ -449,7 +449,10 @@ document.addEventListener('dragleave', e => {
 document.addEventListener('drop', e => {
   e.preventDefault();
   const dz = e.target.closest && e.target.closest('.drop');
-  if (dz && e.dataTransfer.files.length) { dz.classList.remove('over'); addFiles(e.dataTransfer.files); return; }
+  if (dz) dz.classList.remove('over');
+  // files dropped anywhere on the add-quotes dialog join its list (not only on the dashed box)
+  const onDialog = dz || (S.modal && S.modal.kind === 'drop' && e.target.closest && e.target.closest('#host .modal'));
+  if (onDialog && e.dataTransfer.files.length) { addFiles(e.dataTransfer.files); return; }
   const col = S.dragging && e.target.closest && e.target.closest('.col');
   if (!col) return;
   const { i } = dropIndex(col, e.clientY);
@@ -556,10 +559,7 @@ function modalHtml(m) {
       <div class="fld"><label for="nc-others">Other people in the household (optional)</label><textarea class="inp" id="nc-others" rows="2" maxlength="2000" placeholder="One name per line"></textarea><span class="help">Used to hide personal details before a quote is read.</span></div>
       <p class="err" id="nc-err" hidden></p></div>
       <div class="mf"><button type="button" class="btn quiet" data-act="close">Cancel</button><button class="btn primary" type="submit">Continue</button></div></form>`;
-    case 'drop': return `<div class="mh"><div>${m.fresh ? stepsInd(2) : ''}<h2 id="mt">${m.fresh ? `Quotes for ${esc(m.name)}` : 'Add quotes'}</h2><div class="s">PDFs or photos of quotes. A file with several quotes is split automatically.</div></div>${X_BUTTON}</div>
-      <div class="mb"><label class="drop" id="drop" for="fi" tabindex="0" data-autofocus><b>Drop quote files here</b>or click to choose files</label>
-        <input id="fi" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden></div>
-      ${m.fresh ? '<div class="mf"><button class="btn quiet" data-act="skip-drop">Skip for now</button></div>' : ''}`;
+    case 'drop': return dropHtml(m);
     case 'progress': return progressHtml(m);
     case 'files': return filesHtml();
     case 'backups': return backupsHtml(m);
@@ -632,10 +632,57 @@ function openAdd() {
   openModal({ kind: 'drop', cid: S.comp.id, name: S.comp.client.name });
 }
 
+// Choosing or dropping files only lists them (m.staged). Nothing is uploaded or read until the
+// broker presses "Read N files", so files can be added in several goes and taken out again.
+const QUOTE_FILE = /\.(pdf|png|jpe?g)$/i;  // the same types the server accepts (app/main.py SUFFIXES)
+
+function fileSize(bytes) {
+  if (!(bytes >= 0)) return '';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function stagedFiles(m = S.modal) { return m && m.kind === 'drop' ? m.staged || [] : []; }
+
+function dropHtml(m) {
+  const staged = stagedFiles(m);
+  const n = staged.length;
+  const list = n ? `<ul class="files staged" aria-label="Files to read">${staged.map((f, j) => `<li class="file"><div class="fn"><span>${esc(f.name)}</span><span class="r">${esc(fileSize(f.size))}<button type="button" class="linkbtn sm danger" data-act="unstage" data-j="${j}" aria-label="Remove ${esc(f.name)} from the list">Remove</button></span></div></li>`).join('')}</ul>` : '';
+  const leave = m.fresh ? '<button type="button" class="btn quiet" data-act="skip-drop">Skip for now</button>' : '<button type="button" class="btn quiet" data-act="close">Cancel</button>';
+  return `<div class="mh"><div>${m.fresh ? stepsInd(2) : ''}<h2 id="mt">${m.fresh ? `Quotes for ${esc(m.name)}` : 'Add quotes'}</h2><div class="s">PDFs or photos of quotes. Add as many as you need, then press Read. A file with several quotes is split automatically.</div></div>${X_BUTTON}</div>
+      <div class="mb"><label class="drop${n ? ' compact' : ''}" id="drop" for="fi" tabindex="0" data-autofocus><b>${n ? 'Add more files' : 'Drop quote files here'}</b>or click to choose files</label>
+        <input id="fi" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" hidden>
+        ${m.note ? `<p class="err" id="drop-note" role="alert">${esc(m.note)}</p>` : ''}${list}</div>
+      <div class="mf">${leave}<button type="button" class="btn primary" data-act="start-read"${n ? '' : ' disabled'}>${n ? `Read ${plural(n, 'file')}` : 'Read files'}</button></div>`;
+}
+
 function addFiles(fileList) {
   const m = S.modal;
   if (!m || m.kind !== 'drop') return;
-  startUpload(m.cid, m.name, fileList, m.fresh).catch(fail);
+  m.staged = m.staged || [];
+  const notes = [];
+  for (const f of [...fileList]) {
+    if (!QUOTE_FILE.test(f.name)) notes.push(`${f.name}: only PDF, PNG, and JPG files can be added.`);
+    else if (m.staged.some(x => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified)) notes.push(`${f.name} is already in the list.`);
+    else m.staged.push(f);
+  }
+  m.note = notes.join(' ');
+  drawModal(true);
+}
+
+function unstage(j) {
+  const m = S.modal;
+  if (!m || m.kind !== 'drop' || !m.staged || !m.staged[j]) return;
+  m.staged.splice(j, 1);
+  m.note = '';
+  drawModal(true);
+}
+
+async function startRead() {
+  const m = S.modal;
+  const files = stagedFiles(m);
+  if (!files.length) return;
+  await startUpload(m.cid, m.name, files, m.fresh);  // refuses (and keeps the list) while another batch is being read
 }
 
 function batchRunning() { return !!S.batch && S.batch.files.some(b => b.status === 'uploading' || ACTIVE.has(b.status)); }
@@ -1661,6 +1708,8 @@ async function onAction(el, e) {
 
     // adding quotes
     case 'skip-drop': { const id = S.modal.cid; closeModal(true); location.hash = `#/c/${id}`; break; }
+    case 'unstage': unstage(+el.dataset.j); break;
+    case 'start-read': el.disabled = true; await startRead(); if (document.contains(el)) el.disabled = !stagedFiles().length; break;
     case 'keep-working': { const m = S.modal; closeModal(true); if (m.fresh) goToComp(m.cid); break; }
     case 'see-comp': { const id = S.modal.cid; closeModal(true); goToComp(id); break; }
     case 'add': openAdd(); break;
@@ -1830,7 +1879,8 @@ async function onAction(el, e) {
 }
 
 document.addEventListener('click', e => {
-  if (e.target.matches && e.target.matches('[data-scrim]')) { if (!(S.modal && S.modal.locked)) closeModal(); return; }
+  // a click beside the dialog never throws away a list of chosen files (Cancel, × and Escape still do)
+  if (e.target.matches && e.target.matches('[data-scrim]')) { if (!(S.modal && (S.modal.locked || stagedFiles().length))) closeModal(); return; }
   const menu = $('#menu');
   if (menu && !menu.contains(e.target) && !e.target.closest('[data-act="card-menu"]')) closeMenu();
   const el = e.target.closest('[data-act]');
@@ -1943,7 +1993,7 @@ $('#panel').addEventListener('wheel', e => {
 
 window.addEventListener('beforeunload', e => {
   const uploading = S.batch && S.batch.files.some(f => f.status === 'uploading');
-  if (N.dirty || N.saving || uploading) { flushNotes(); e.preventDefault(); e.returnValue = ''; }
+  if (N.dirty || N.saving || uploading || stagedFiles().length) { flushNotes(); e.preventDefault(); e.returnValue = ''; }
 });
 window.addEventListener('hashchange', () => { route().catch(fail); });
 window.addEventListener('unhandledrejection', e => { fail(e.reason); });
